@@ -10,6 +10,8 @@ const EmergencyAlertSchema = new mongoose.Schema({
   currentLocation: { type: String, required: true },
   alertReason: { type: String, required: true },
   alertStatus: { type: String, default: 'Sent' },
+  isSimulation: { type: Boolean, default: false },
+  simulationSessionId: { type: String, default: null },
   sentAt: { type: Date, default: Date.now }
 });
 

@@ -9,6 +9,8 @@ const DriverStatusSchema = new mongoose.Schema({
   distractionStatus: { type: String, default: 'Focused' },
   breakNeeded: { type: Boolean, default: false },
   driverState: { type: String, default: 'Safe' },
+  isSimulation: { type: Boolean, default: false },
+  simulationSessionId: { type: String, default: null },
   timestamp: { type: Date, default: Date.now }
 });
 

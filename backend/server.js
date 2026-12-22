@@ -1,7 +1,10 @@
+import http from 'http';
+import dns from 'dns';
 import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import { Server as SocketIOServer } from 'socket.io';
 
 // Import route files
 import itineraryRouter from './routes/itinerary.js';
@@ -17,12 +20,21 @@ import chargingRouter from './routes/charging.js';
 import tripRouter from './routes/trip.js';
 import driverRouter from './routes/driver.js';
 import emergencyRouter from './routes/emergency.js';
-import simulationRouter from './routes/simulation.js';
+import simBridgeRouter, { attachSimSocket } from './routes/simBridge.js';
 
 // Load environment variables
 dotenv.config();
 
 const app = express();
+const httpServer = http.createServer(app);
+const io = new SocketIOServer(httpServer, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST']
+  }
+});
+attachSimSocket(io);
+
 const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/drivesentra';
 
@@ -31,6 +43,14 @@ app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// Configure DNS servers for MongoDB SRV resolution
+try {
+  dns.setServers(['8.8.8.8', '1.1.1.1']);
+  console.log('Configured Node.js DNS servers for MongoDB SRV resolution: 8.8.8.8, 1.1.1.1');
+} catch (dnsErr) {
+  console.error('Failed to configure custom DNS servers (continuing with system DNS):', dnsErr);
+}
+
 // Database connection
 console.log('Connecting to MongoDB...');
 mongoose.connect(MONGO_URI)
@@ -38,6 +58,9 @@ mongoose.connect(MONGO_URI)
     console.log('Successfully connected to MongoDB database.');
   })
   .catch((err) => {
+    if (err && (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || String(err.message).includes('querySrv'))) {
+      console.error('MongoDB SRV/DNS resolution error:', err.message);
+    }
     console.error('MongoDB database connection error:', err);
     console.log('Backend will run with degraded database status (no db persistence).');
   });
@@ -56,7 +79,7 @@ app.use('/api/weather', weatherRouter);
 app.use('/api/trip', tripRouter);
 app.use('/api/driver', driverRouter);
 app.use('/api/emergency', emergencyRouter);
-app.use('/api/simulation', simulationRouter);
+app.use('/api/sim', simBridgeRouter);
 
 // Health Check API
 app.get('/api/health', (req, res) => {
@@ -68,6 +91,6 @@ app.get('/api/health', (req, res) => {
 });
 
 // Start Server
-app.listen(PORT, () => {
-  console.log(`DriveSentra AI Backend Server is running on port ${PORT}`);
+httpServer.listen(PORT, () => {
+  console.log(`DriveSentra AI Backend Server (with Socket.IO) is running on port ${PORT}`);
 });

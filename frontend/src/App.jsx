@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
-import { Compass, Calendar, Activity, BrainCircuit, Shield, Menu, X, LayoutDashboard, Sliders, LogOut, Gauge, Eye, ShieldAlert, History, SlidersHorizontal, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Compass, Calendar, Activity, BrainCircuit, Shield, Menu, X, LayoutDashboard, Sliders, LogOut, Gauge, Eye, ShieldAlert, History, ChevronLeft, ChevronRight } from 'lucide-react';
 
 import JourneyCompanion from './pages/JourneyCompanion';
 import TripPlanner from './pages/TripPlanner';
@@ -15,11 +15,11 @@ import VehicleIntelligence from './pages/VehicleIntelligence';
 import DriverMonitoring from './pages/DriverMonitoring';
 import EmergencyAlerts from './pages/EmergencyAlerts';
 import DriverLogs from './pages/DriverLogs';
-import Simulator from './pages/Simulator';
 
 // Import Protected Route Guard
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
+import LiveSimStrip from './components/LiveSimStrip';
 
 import './App.css';
 
@@ -183,8 +183,7 @@ const DashboardLayout = ({ children }) => {
     { name: 'Vehicle Intelligence', path: '/vehicle-intelligence', icon: Gauge },
     { name: 'Driver Monitoring', path: '/driver-monitoring', icon: Eye },
     { name: 'Emergency Alerts', path: '/emergency-alerts', icon: ShieldAlert },
-    { name: 'Driver Logs', path: '/driver-logs', icon: History },
-    { name: 'Scenario Simulator', path: '/simulator', icon: SlidersHorizontal }
+    { name: 'Driver Logs', path: '/driver-logs', icon: History }
   ];
 
   const toggleMobileMenu = () => setMobileMenuOpen(!mobileMenuOpen);
@@ -466,6 +465,7 @@ const DashboardLayout = ({ children }) => {
         {/* Main Content Area */}
         <main className="flex-1 min-w-0 flex flex-col bg-slate-950/40 relative">
           <div className="p-3.5 sm:p-5 md:p-8 lg:p-10 flex-1 overflow-y-auto w-full max-w-7xl mx-auto space-y-6 sm:space-y-8 min-w-0">
+            <LiveSimStrip />
             {children}
           </div>
         </main>
@@ -495,7 +495,6 @@ const App = () => {
           <Route path="/driver-monitoring" element={<ProtectedRoute><DriverMonitoring /></ProtectedRoute>} />
           <Route path="/emergency-alerts" element={<ProtectedRoute><EmergencyAlerts /></ProtectedRoute>} />
           <Route path="/driver-logs" element={<ProtectedRoute><DriverLogs /></ProtectedRoute>} />
-          <Route path="/simulator" element={<ProtectedRoute><Simulator /></ProtectedRoute>} />
 
           {/* Root Redirects */}
           <Route path="/" element={<Navigate to="/dashboard" replace />} />

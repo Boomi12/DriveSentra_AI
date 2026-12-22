@@ -38,8 +38,9 @@ async function syncItineraryTwin(tripId, itinerary) {
   const nextStop = timeline.length > 1 ? timeline[1].place : 'None';
   twinState.journeyTwin.nextStop = nextStop;
 
-  // Run timing validations
-  const validation = validateTimeline(timeline, {
+  // Run timing validations on plain timeline objects (Mongoose subdocs lose enumerable keys on spread)
+  const plainTimeline = timeline.map((item) => (item && typeof item.toObject === 'function' ? item.toObject() : { ...item }));
+  const validation = validateTimeline(plainTimeline, {
     source: itinerary.source,
     destination: itinerary.destination,
     startTime: itinerary.startTime || "09:00 AM"
@@ -858,7 +859,17 @@ router.get('/:tripId', async (req, res) => {
 // POST /api/itinerary/update-timeline
 router.post('/update-timeline', async (req, res) => {
   try {
-    const { tripId, timeline } = req.body;
+    const {
+      tripId,
+      timeline,
+      tripDate,
+      startTime,
+      tripType,
+      foodPreference,
+      budget,
+      tripStyle,
+      durationDays
+    } = req.body;
     if (!tripId || !timeline) {
       return res.status(400).json({ error: 'tripId and timeline are required' });
     }
@@ -867,6 +878,15 @@ router.post('/update-timeline', async (req, res) => {
     if (!itinerary) {
       return res.status(404).json({ error: 'Itinerary not found' });
     }
+
+    // Apply optional updated itinerary fields while preserving the existing tripId & document
+    if (tripDate !== undefined) itinerary.tripDate = tripDate;
+    if (startTime !== undefined) itinerary.startTime = startTime;
+    if (tripType !== undefined) itinerary.tripType = tripType;
+    if (foodPreference !== undefined) itinerary.foodPreference = foodPreference;
+    if (budget !== undefined) itinerary.budget = budget;
+    if (tripStyle !== undefined) itinerary.tripStyle = tripStyle;
+    if (durationDays !== undefined) itinerary.durationDays = Number(durationDays) || itinerary.durationDays;
 
     const details = {
       source: itinerary.source,

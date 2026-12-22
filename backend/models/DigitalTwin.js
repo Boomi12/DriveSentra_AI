@@ -28,6 +28,8 @@ const DigitalTwinSchema = new mongoose.Schema({
     weatherRisk: { type: String, default: 'low' },
     nextStop: { type: String, default: 'None' }
   },
+  isSimulation: { type: Boolean, default: false },
+  simulationSessionId: { type: String, default: null },
   updatedAt: { type: Date, default: Date.now }
 });
 

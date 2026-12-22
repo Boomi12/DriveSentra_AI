@@ -48,9 +48,20 @@ const ItinerarySchema = new mongoose.Schema({
   roundTripMetrics: {
     totalDistanceKm: { type: Number },
     totalDrivingMinutes: { type: Number },
+    totalDrivingMins: { type: Number },
+    totalDrivingTime: { type: String },
     totalTripDurationMinutes: { type: Number },
+    totalTripMins: { type: Number },
+    totalTripTime: { type: String },
+    outboundDrivingMins: { type: Number },
+    returnDrivingMins: { type: Number },
+    outwardDistanceKm: { type: Number },
+    returnDistanceKm: { type: Number },
+    expectedReturnTime: { type: String },
+    finalReturnArrival: { type: String },
     returnTime: { type: String },
-    returnDay: { type: Number }
+    returnDay: { type: Number },
+    finalReturnDay: { type: Number }
   },
   overnightHalt: {
     place: { type: String },

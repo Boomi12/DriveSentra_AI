@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Shield, Map, Zap, Compass, AlertOctagon, BrainCircuit, Terminal, Activity } from 'lucide-react';
 import { getAgentRecommendations } from '../services/api';
+import { getLatestSimState } from '../services/simSync';
 
 const AgentPanel = () => {
   const navigate = useNavigate();
@@ -9,10 +10,15 @@ const AgentPanel = () => {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(() => !localStorage.getItem('gd_tripId') ? false : true);
 
-  const effectiveTripId = localStorage.getItem('gd_tripId') || (localStorage.getItem('gd_simulation_active') ? 'SIM_TRIP_ACTIVE' : null);
+  const effectiveTripId = localStorage.getItem('gd_tripId');
 
-  const fetchAgents = useCallback(async () => {
+  const fetchAgents = useCallback(async ({ ignoreActiveSim = false } = {}) => {
     await Promise.resolve();
+    if (!ignoreActiveSim && getLatestSimState()?.agents) {
+      setAgents(getLatestSimState().agents);
+      setLoading(false);
+      return;
+    }
     if (!effectiveTripId) {
       setLoading(false);
       return;
@@ -20,6 +26,11 @@ const AgentPanel = () => {
 
     try {
       const res = await getAgentRecommendations(effectiveTripId);
+      // Prevent stale REST response from overwriting active simulation recommendations
+      if (!ignoreActiveSim && getLatestSimState()?.agents) {
+        setAgents(getLatestSimState().agents);
+        return;
+      }
       if (res.success) {
         setAgents(res.data);
         
@@ -37,6 +48,10 @@ const AgentPanel = () => {
         setLogs((prev) => [...newLogs, ...prev].slice(0, 50)); // Keep last 50 logs
       }
     } catch (err) {
+      if (!ignoreActiveSim && getLatestSimState()?.agents) {
+        setAgents(getLatestSimState().agents);
+        return;
+      }
       console.error('Error fetching agent recommendations, using offline evaluation:', err);
       // Construct fallback offline recommendations if server is not reachable
       const savedForm = localStorage.getItem('gd_form');
@@ -62,21 +77,42 @@ const AgentPanel = () => {
   }, [effectiveTripId]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchAgents();
-    }, 0);
+    const existingSim = getLatestSimState();
+    let timer = null;
+    if (existingSim?.agents) {
+      setAgents(existingSim.agents);
+      setLoading(false);
+    } else {
+      timer = setTimeout(() => {
+        fetchAgents();
+      }, 0);
+    }
 
-    // Listen to digital twin updates and storage events
+    // Listen to digital twin updates, storage events, and live simulation stream
     const handleTwinUpdate = () => {
-      fetchAgents();
+      if (!getLatestSimState()?.agents) {
+        fetchAgents();
+      }
+    };
+    const handleSimUpdate = (e) => {
+      const sim = e.detail;
+      if (sim?.agents) {
+        setAgents(sim.agents);
+        setLoading(false);
+      } else {
+        fetchAgents({ ignoreActiveSim: true });
+      }
     };
 
     window.addEventListener('twin-updated', handleTwinUpdate);
     window.addEventListener('storage', handleTwinUpdate);
+    window.addEventListener('sim-live-update', handleSimUpdate);
+
     return () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       window.removeEventListener('twin-updated', handleTwinUpdate);
       window.removeEventListener('storage', handleTwinUpdate);
+      window.removeEventListener('sim-live-update', handleSimUpdate);
     };
   }, [fetchAgents]);
 

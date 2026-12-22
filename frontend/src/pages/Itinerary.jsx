@@ -2,11 +2,12 @@ import { useState, useEffect, useRef, Fragment } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   Calendar, Clock, Sparkles, Navigation, ChevronRight, AlertCircle, 
-  ArrowRight, Edit3, Check, X, RotateCcw, Hotel, Home,
+  ArrowRight, Edit3, Check, X, RotateCcw, Hotel, Home, Save,
   Plus, Trash2, ChevronUp, ChevronDown, Pin, Zap, Fuel, Coffee, Utensils, Compass, Loader2
 } from 'lucide-react';
 import { 
   getItinerary, 
+  updateItineraryTimeline,
   updateWaypoint, 
   insertItineraryStop, 
   removeItineraryStop, 
@@ -25,6 +26,9 @@ const Itinerary = () => {
   const [loading, setLoading] = useState(() => !localStorage.getItem('gd_tripId') ? false : true);
   const [error, setError] = useState(null);
   const [isRecalculating, setIsRecalculating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(null);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   // Time editing states
   const [editingIndex, setEditingIndex] = useState(null);
@@ -467,6 +471,61 @@ const Itinerary = () => {
     );
   }
 
+  // Explicit Save / Update handler preserving the existing tripId
+  const handleSaveItinerary = async () => {
+    const activeTripId = itinerary?.tripId || localStorage.getItem('gd_tripId');
+    if (!activeTripId || !itinerary?.timeline || saving) return;
+
+    setSaving(true);
+    setError(null);
+    setSaveSuccess(null);
+
+    try {
+      const metadata = {
+        tripDate: itinerary.tripDate,
+        startTime: itinerary.startTime,
+        tripType: itinerary.tripType,
+        foodPreference: itinerary.foodPreference,
+        budget: itinerary.budget,
+        tripStyle: itinerary.tripStyle,
+        durationDays: itinerary.durationDays
+      };
+      const res = await updateItineraryTimeline(activeTripId, itinerary.timeline, metadata);
+      if (res?.success && res.data) {
+        setItinerary(res.data);
+        setHasUnsavedChanges(false);
+        localStorage.setItem('gd_timeline', JSON.stringify(res.data.timeline));
+        if (res.data.roundTripMetrics) {
+          localStorage.setItem('gd_roundTripMetrics', JSON.stringify(res.data.roundTripMetrics));
+        }
+        try {
+          const savedForm = JSON.parse(localStorage.getItem('gd_form') || '{}');
+          localStorage.setItem('gd_form', JSON.stringify({
+            ...savedForm,
+            tripDate: res.data.tripDate,
+            startTime: res.data.startTime,
+            tripType: res.data.tripType,
+            foodPreference: res.data.foodPreference,
+            budget: res.data.budget,
+            tripStyle: res.data.tripStyle,
+            durationDays: res.data.durationDays
+          }));
+        } catch {
+          // Ignore localStorage parse error
+        }
+        window.dispatchEvent(new Event('twin-updated'));
+        setSaveSuccess('Itinerary changes saved successfully.');
+        setTimeout(() => setSaveSuccess(null), 4000);
+      } else {
+        throw new Error(res?.error || 'Failed to update itinerary.');
+      }
+    } catch (err) {
+      setError(typeof err === 'string' ? err : err?.error || err?.message || 'Failed to save itinerary changes. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (!itinerary) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[400px] text-center p-8 bg-slate-900/20 border border-dashed border-slate-800 rounded-2xl">
@@ -485,7 +544,26 @@ const Itinerary = () => {
     );
   }
 
-  const metrics = itinerary.roundTripMetrics || calculateClientRoundTripMetrics(itinerary.timeline, itinerary.source, itinerary.destination);
+  const clientMetrics = calculateClientRoundTripMetrics(itinerary.timeline, itinerary.source, itinerary.destination);
+  const metrics = {
+    ...clientMetrics,
+    ...(itinerary.roundTripMetrics || {})
+  };
+  const resolvedDrivingMins =
+    Number(metrics.totalDrivingMins) > 0
+      ? Number(metrics.totalDrivingMins)
+      : Number(metrics.totalDrivingMinutes) > 0
+        ? Number(metrics.totalDrivingMinutes)
+        : Number(metrics.totalTravelTimeMinutes) > 0
+          ? Number(metrics.totalTravelTimeMinutes)
+          : Number(clientMetrics.totalDrivingMins) || 0;
+  const formatDrivingDuration = (mins) => `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  const displayedDrivingTime =
+    (metrics.totalDrivingTime && metrics.totalDrivingTime !== '0h 0m' && metrics.totalDrivingTime !== '0h')
+      ? metrics.totalDrivingTime
+      : resolvedDrivingMins > 0
+        ? formatDrivingDuration(resolvedDrivingMins)
+        : 'Unavailable';
 
   return (
     <div className="space-y-8 animate-fade-in max-w-4xl mx-auto pb-16">
@@ -526,14 +604,40 @@ const Itinerary = () => {
             )}
           </p>
         </div>
-        <button
-          onClick={() => navigate('/digital-twin')}
-          className="px-4 py-2 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 shadow-md hover:shadow-purple-500/15 cursor-pointer self-start md:self-auto"
-        >
-          View Twin Studio
-          <ArrowRight className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-2.5 self-start md:self-auto flex-wrap">
+          <button
+            onClick={handleSaveItinerary}
+            disabled={saving || isRecalculating}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+              hasUnsavedChanges
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-500/20'
+                : 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40'
+            }`}
+          >
+            {saving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+            {saving ? 'Saving...' : 'Save Changes'}
+          </button>
+
+          <button
+            onClick={() => navigate('/digital-twin')}
+            className="px-4 py-2 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 shadow-md hover:shadow-purple-500/15 cursor-pointer"
+          >
+            View Twin Studio
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
+
+      {saveSuccess && (
+        <div className="p-3 bg-emerald-950/40 border border-emerald-500/40 rounded-xl text-emerald-300 text-xs font-semibold flex items-center gap-2">
+          <Check className="h-4 w-4 text-emerald-400 shrink-0" />
+          {saveSuccess}
+        </div>
+      )}
 
       {/* Round-Trip Summary Metrics Bar */}
       <div className="bg-slate-900/60 backdrop-blur-md border border-slate-800 rounded-2xl p-5 shadow-xl animate-scale-up">
@@ -559,9 +663,13 @@ const Itinerary = () => {
           <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800">
             <span className="text-slate-400 block text-[10px] font-bold uppercase tracking-wider mb-1">Total Driving</span>
             <span className="text-lg font-bold text-purple-300 font-mono">
-              {metrics.totalDrivingTime || `${Math.floor((metrics.totalTravelTimeMinutes || 0) / 60)}h ${(metrics.totalTravelTimeMinutes || 0) % 60}m`}
+              {displayedDrivingTime}
             </span>
-            <span className="text-[10px] text-slate-500 block mt-0.5">Both onward & return</span>
+            <span className="text-[10px] text-slate-500 block mt-0.5">
+              {Number(metrics.outboundDrivingMins) > 0 && Number(metrics.returnDrivingMins) > 0
+                ? `Out ${formatDrivingDuration(Number(metrics.outboundDrivingMins))} • Return ${formatDrivingDuration(Number(metrics.returnDrivingMins))}`
+                : 'Both onward & return'}
+            </span>
           </div>
 
           <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800">

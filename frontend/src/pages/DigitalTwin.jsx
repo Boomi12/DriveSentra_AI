@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ShieldAlert, Activity, User, Car, CloudSun, CheckCircle2, AlertTriangle, AlertOctagon, Loader2 } from 'lucide-react';
 import { getTwinState, updateTwinState } from '../services/api';
+import { getLatestSimState } from '../services/simSync';
 
 const DigitalTwin = () => {
   const navigate = useNavigate();
@@ -11,10 +12,15 @@ const DigitalTwin = () => {
   const [error, setError] = useState(null);
   const [activeScenario, setActiveScenario] = useState('Clear Skies');
 
-  const effectiveTripId = localStorage.getItem('gd_tripId') || (localStorage.getItem('gd_simulation_active') ? 'SIM_TRIP_ACTIVE' : null);
+  const effectiveTripId = localStorage.getItem('gd_tripId');
 
-  const fetchTwin = useCallback(async () => {
+  const fetchTwin = useCallback(async ({ ignoreActiveSim = false } = {}) => {
     await Promise.resolve();
+    if (!ignoreActiveSim && getLatestSimState()?.twin) {
+      setTwin(getLatestSimState().twin);
+      setLoading(false);
+      return;
+    }
     if (!effectiveTripId) {
       setLoading(false);
       return;
@@ -22,10 +28,19 @@ const DigitalTwin = () => {
 
     try {
       const res = await getTwinState(effectiveTripId);
+      // Prevent stale REST response from overwriting an active simulation that started mid-flight
+      if (!ignoreActiveSim && getLatestSimState()?.twin) {
+        setTwin(getLatestSimState().twin);
+        return;
+      }
       if (res.success) {
         setTwin(res.data);
       }
     } catch (err) {
+      if (!ignoreActiveSim && getLatestSimState()?.twin) {
+        setTwin(getLatestSimState().twin);
+        return;
+      }
       console.error('Error fetching digital twin, using offline state:', err);
       // Construct a mock default twin if database connection fails
       const savedForm = localStorage.getItem('gd_form');
@@ -42,19 +57,40 @@ const DigitalTwin = () => {
   }, [effectiveTripId]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchTwin();
-    }, 0);
+    const existingSim = getLatestSimState();
+    let timer = null;
+    if (existingSim?.twin) {
+      setTwin(existingSim.twin);
+      setLoading(false);
+    } else {
+      timer = setTimeout(() => {
+        fetchTwin();
+      }, 0);
+    }
 
     const handleTwinUpdate = () => {
-      fetchTwin();
+      if (!getLatestSimState()?.twin) {
+        fetchTwin();
+      }
+    };
+    const handleSimUpdate = (e) => {
+      const sim = e.detail;
+      if (sim?.twin) {
+        setTwin(sim.twin);
+        setLoading(false);
+      } else {
+        fetchTwin({ ignoreActiveSim: true });
+      }
     };
     window.addEventListener('twin-updated', handleTwinUpdate);
     window.addEventListener('storage', handleTwinUpdate);
+    window.addEventListener('sim-live-update', handleSimUpdate);
+
     return () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       window.removeEventListener('twin-updated', handleTwinUpdate);
       window.removeEventListener('storage', handleTwinUpdate);
+      window.removeEventListener('sim-live-update', handleSimUpdate);
     };
   }, [fetchTwin]);
 
@@ -370,13 +406,15 @@ const DigitalTwin = () => {
                 <span className={`text-xs font-bold px-2 py-0.5 rounded border flex items-center gap-1 ${
                   twin.journeyTwin.riskLevel === 'critical' 
                     ? 'bg-red-500/20 text-red-400 border-red-500/30' 
-                    : twin.journeyTwin.riskLevel === 'medium'
-                      ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
-                      : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                    : twin.journeyTwin.riskLevel === 'high'
+                      ? 'bg-orange-500/20 text-orange-400 border-orange-500/30'
+                      : twin.journeyTwin.riskLevel === 'medium'
+                        ? 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                        : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
                 }`}>
                   {twin.journeyTwin.riskLevel === 'critical' ? (
                     <AlertOctagon className="h-3.5 w-3.5" />
-                  ) : twin.journeyTwin.riskLevel === 'medium' ? (
+                  ) : twin.journeyTwin.riskLevel === 'high' || twin.journeyTwin.riskLevel === 'medium' ? (
                     <AlertTriangle className="h-3.5 w-3.5" />
                   ) : (
                     <CheckCircle2 className="h-3.5 w-3.5" />

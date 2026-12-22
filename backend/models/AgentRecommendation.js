@@ -20,6 +20,8 @@ const AgentRecommendationSchema = new mongoose.Schema({
     journeyAgent: { type: AgentDetailSchema, required: true },
     emergencyAgent: { type: AgentDetailSchema, required: true }
   },
+  isSimulation: { type: Boolean, default: false },
+  simulationSessionId: { type: String, default: null },
   updatedAt: { type: Date, default: Date.now }
 });
 

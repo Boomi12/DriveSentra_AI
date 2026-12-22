@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { 
   generateItinerary, 
+  updateItineraryTimeline,
   recommendPlaces, 
   getItinerary, 
   getVehicle,
@@ -701,18 +702,51 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
   }, [location.search, isTripPlannerUrl, tripPlan]);
 
   const handleSaveTrip = async () => {
-    if (!tripPlan) return;
+    if (!tripPlan && !tripId) return;
     setSaveLoading(true);
     setError(null);
     try {
-      const res = await saveTrip(tripPlan);
-      if (res && res.success) {
+      let savedAny = false;
+
+      if (tripPlan) {
+        const res = await saveTrip(tripPlan);
+        if (res && res.success) {
+          savedAny = true;
+          loadTripHistory();
+        }
+      }
+
+      // Also persist the active itinerary document in place (preserving tripId, zero duplicates)
+      const activeTripId = tripId || localStorage.getItem('gd_tripId');
+      if (activeTripId && timeline && timeline.length > 0) {
+        const itinRes = await updateItineraryTimeline(activeTripId, timeline, {
+          tripDate: formData.tripDate,
+          startTime: formData.startTime,
+          tripType: formData.tripType,
+          foodPreference: formData.foodPreference,
+          budget: formData.budget,
+          tripStyle: formData.tripStyle,
+          durationDays: formData.durationDays
+        });
+        if (itinRes && itinRes.success && itinRes.data) {
+          savedAny = true;
+          setTimeline(itinRes.data.timeline);
+          localStorage.setItem('gd_timeline', JSON.stringify(itinRes.data.timeline));
+          localStorage.setItem('gd_form', JSON.stringify(formData));
+          if (itinRes.data.roundTripMetrics) {
+            setRoundTripMetrics(itinRes.data.roundTripMetrics);
+            localStorage.setItem('gd_roundTripMetrics', JSON.stringify(itinRes.data.roundTripMetrics));
+          }
+          window.dispatchEvent(new Event('twin-updated'));
+        }
+      }
+
+      if (savedAny) {
         setSaveSuccess(true);
-        loadTripHistory();
         setTimeout(() => setSaveSuccess(false), 3000);
       }
     } catch (err) {
-      setError(err.error || err.message || 'Could not save trip to history.');
+      setError(typeof err === 'string' ? err : err.error || err.message || 'Could not save journey.');
     } finally {
       setSaveLoading(false);
     }
@@ -948,6 +982,28 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
 
     localStorage.setItem('gd_tripId', trip.tripId);
     localStorage.setItem('gd_timeline', JSON.stringify(trip.timeline || []));
+    localStorage.setItem('gd_form', JSON.stringify({
+      source: trip.source,
+      destination: trip.destination,
+      tripType: trip.tripType || 'Family',
+      foodPreference: trip.foodPreference || 'Any',
+      budget: trip.budget || 'Medium',
+      vehicleType: trip.vehicleType || 'EV',
+      tripDate: trip.tripDate,
+      startTime: trip.startTime || '09:00 AM',
+      fuelOrBatteryLevel: trip.fuelOrBatteryLevel || 85,
+      mileageOrRange: trip.mileageOrRange || 340,
+      durationDays: trip.durationDays || 1,
+      tripStyle: trip.tripStyle || 'Balanced',
+      interests: trip.interests || [],
+      sourcePlaceId: trip.sourcePlaceId,
+      destinationPlaceId: trip.destinationPlaceId,
+      sourceCoords: trip.sourceCoords,
+      destinationCoords: trip.destinationCoords,
+      sourceAddress: trip.sourceAddress,
+      destinationAddress: trip.destinationAddress,
+      tripMode: trip.tripMode || 'One Way'
+    }));
 
     setLoading(true);
     try {
@@ -980,49 +1036,67 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
     });
   };
 
-  // Fetch timeline from DB if not locally cached
+  // Always sync active itinerary from MongoDB Atlas so edits from Itinerary Planner reflect here
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const loadActiveFromDb = async () => {
       const savedTripId = localStorage.getItem('gd_tripId');
-      const savedTimeline = localStorage.getItem('gd_timeline');
+      if (!savedTripId) return;
 
-      if (!savedTimeline && savedTripId) {
-        const loadTimeline = async () => {
-          try {
-            const res = await getItinerary(savedTripId);
-            if (res.success && res.data.timeline) {
-              const scheduled = recalculateScheduleClient(res.data.timeline, {
-                source: formData.source,
-                destination: formData.destination,
-                startTime: formData.startTime,
-                durationDays: formData.durationDays
-              });
-              setTimeline(scheduled);
-              localStorage.setItem('gd_timeline', JSON.stringify(res.data.timeline));
-              if (res.data.infeasible) {
-                setInfeasible(res.data.infeasible);
-                localStorage.setItem('gd_infeasible', JSON.stringify(res.data.infeasible));
-              }
-              if (res.data.roundTripMetrics) {
-                setRoundTripMetrics(res.data.roundTripMetrics);
-                localStorage.setItem('gd_roundTripMetrics', JSON.stringify(res.data.roundTripMetrics));
-              }
-              if (res.data.isFeasible === false && res.data.infeasibilityDetails) {
-                setInfeasibilityDetails(res.data.infeasibilityDetails);
-              }
-              if (res.data.weatherData) {
-                setWeather(res.data.weatherData);
-              }
-            }
-          } catch (e) {
-            console.error(e);
+      try {
+        const res = await getItinerary(savedTripId);
+        if (res.success && res.data) {
+          const data = res.data;
+          setTripId(data.tripId);
+          setFormData((prev) => {
+            const merged = {
+              ...prev,
+              source: data.source ?? prev.source,
+              destination: data.destination ?? prev.destination,
+              tripType: data.tripType ?? prev.tripType,
+              foodPreference: data.foodPreference ?? prev.foodPreference,
+              budget: data.budget ?? prev.budget,
+              vehicleType: data.vehicleType ?? prev.vehicleType,
+              tripDate: data.tripDate ?? prev.tripDate,
+              startTime: data.startTime ?? prev.startTime,
+              durationDays: data.durationDays ?? prev.durationDays,
+              tripStyle: data.tripStyle ?? prev.tripStyle,
+              tripMode: data.tripMode ?? prev.tripMode
+            };
+            localStorage.setItem('gd_form', JSON.stringify(merged));
+            return merged;
+          });
+          if (data.source) setSourceInput(data.source);
+          if (data.destination) setDestInput(data.destination);
+          if (data.timeline) {
+            setTimeline(data.timeline);
+            localStorage.setItem('gd_timeline', JSON.stringify(data.timeline));
           }
-        };
-        loadTimeline();
+          if (data.infeasible) {
+            setInfeasible(data.infeasible);
+            localStorage.setItem('gd_infeasible', JSON.stringify(data.infeasible));
+          }
+          if (data.roundTripMetrics) {
+            setRoundTripMetrics(data.roundTripMetrics);
+            localStorage.setItem('gd_roundTripMetrics', JSON.stringify(data.roundTripMetrics));
+          }
+          if (data.isFeasible === false && data.infeasibilityDetails) {
+            setInfeasibilityDetails(data.infeasibilityDetails);
+          }
+          if (data.weatherData) {
+            setWeather(data.weatherData);
+          }
+        }
+      } catch (e) {
+        console.error('Error syncing active itinerary from Atlas:', e);
       }
-    }, 0);
+    };
 
-    return () => clearTimeout(timer);
+    const timer = setTimeout(loadActiveFromDb, 0);
+    window.addEventListener('twin-updated', loadActiveFromDb);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('twin-updated', loadActiveFromDb);
+    };
   }, [formData.destination, formData.durationDays, formData.source, formData.startTime]);
 
   const handleChange = (e) => {
@@ -2430,7 +2504,21 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
                   <div>
                     <span className="text-slate-400 block text-[9px] uppercase tracking-wider font-semibold">Total Driving Time</span>
                     <span className="text-purple-300 font-mono font-bold">
-                      {activeMetrics.totalDrivingTime || `${Math.floor((activeMetrics.totalTravelTimeMinutes || 0) / 60)}h ${(activeMetrics.totalTravelTimeMinutes || 0) % 60}m`}
+                      {(() => {
+                        const fallback = calculateClientRoundTripMetrics(timeline, formData.source, formData.destination);
+                        const mins =
+                          Number(activeMetrics.totalDrivingMins) > 0
+                            ? Number(activeMetrics.totalDrivingMins)
+                            : Number(activeMetrics.totalDrivingMinutes) > 0
+                              ? Number(activeMetrics.totalDrivingMinutes)
+                              : Number(activeMetrics.totalTravelTimeMinutes) > 0
+                                ? Number(activeMetrics.totalTravelTimeMinutes)
+                                : Number(fallback.totalDrivingMins) || 0;
+                        if (activeMetrics.totalDrivingTime && activeMetrics.totalDrivingTime !== '0h 0m' && activeMetrics.totalDrivingTime !== '0h') {
+                          return activeMetrics.totalDrivingTime;
+                        }
+                        return mins > 0 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : 'Unavailable';
+                      })()}
                     </span>
                   </div>
                   <div>
@@ -2749,7 +2837,16 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
 
                   <button
                     type="button"
-                    onClick={() => navigate('/itinerary')}
+                    onClick={() => {
+                      if (tripId) {
+                        localStorage.setItem('gd_tripId', tripId);
+                        localStorage.setItem('gd_form', JSON.stringify(formData));
+                        if (timeline?.length) {
+                          localStorage.setItem('gd_timeline', JSON.stringify(timeline));
+                        }
+                      }
+                      navigate('/itinerary');
+                    }}
                     className="px-3.5 py-1.5 bg-purple-900/40 hover:bg-purple-800/50 border border-purple-500/30 text-purple-300 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 hover:translate-x-1 cursor-pointer"
                   >
                     View Full Itinerary

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getVehicle, getTwinState, getActiveItinerary } from '../services/api';
+import { getLatestSimState } from '../services/simSync';
 import { ShieldAlert, Activity, Navigation, Eye, Sparkles, MapPin, PhoneCall, AlertOctagon, AlertTriangle, BrainCircuit } from 'lucide-react';
 import DashboardCard from '../components/DashboardCard';
 import AlertCard from '../components/AlertCard';
@@ -21,14 +22,7 @@ const Dashboard = () => {
   const [loading, setLoading] = useState(true);
   const [sosActive, setSosActive] = useState(false);
   const [emergencyMode, setEmergencyMode] = useState(false);
-  const [simulationActive, setSimulationActive] = useState(() => {
-    try {
-      const sim = localStorage.getItem('gd_simulation_active');
-      return sim ? JSON.parse(sim) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [activeSim, setActiveSim] = useState(() => getLatestSimState());
   const [activeTrip, setActiveTrip] = useState(() => {
     try {
       const savedForm = localStorage.getItem('gd_form');
@@ -41,10 +35,10 @@ const Dashboard = () => {
   const user = JSON.parse(localStorage.getItem('gd_user') || '{}');
   const tripId = localStorage.getItem('gd_tripId');
 
-  const fetchDashboardData = useCallback(async () => {
+  const fetchDashboardData = useCallback(async ({ ignoreActiveSim = false } = {}) => {
     await Promise.resolve();
     try {
-      // 1. Fetch Vehicle Profile
+      // 1. Fetch Vehicle Profile (Always real registered vehicle — never overwritten by simulator)
       if (user.id) {
         const vehicleRes = await getVehicle(user.id);
         if (vehicleRes.success && vehicleRes.data) {
@@ -65,24 +59,8 @@ const Dashboard = () => {
     }
 
     try {
-      // If tripId is missing, check active simulation or active itinerary
+      // If tripId is missing but user is logged in, attempt to restore active itinerary
       let effectiveTripId = tripId;
-      const simActiveStr = localStorage.getItem('gd_simulation_active');
-      if (simActiveStr) {
-        try {
-          const simInfo = JSON.parse(simActiveStr);
-          if (simInfo.isSimulation) {
-            setSimulationActive(simInfo);
-            if (!effectiveTripId) {
-              effectiveTripId = 'SIM_TRIP_ACTIVE';
-            }
-          }
-        } catch (e) {
-          console.error(e);
-        }
-      } else {
-        setSimulationActive(null);
-      }
 
       if (!effectiveTripId && user.id) {
         try {
@@ -103,11 +81,21 @@ const Dashboard = () => {
         }
       }
 
-      // 2. Fetch Active Twin Telemetry if effectiveTripId exists
-      if (effectiveTripId) {
+      // 2. Fetch Active Twin Telemetry if effectiveTripId exists and no simulation is active
+      const liveSim = ignoreActiveSim ? null : getLatestSimState();
+      if (liveSim?.twin) {
+        setTwin(liveSim.twin);
+        setActiveSim(liveSim);
+      } else if (effectiveTripId) {
         const twinRes = await getTwinState(effectiveTripId);
-        if (twinRes.success && twinRes.data) {
+        // Prevent stale REST response from overwriting an active simulation that started mid-flight
+        const currentSim = ignoreActiveSim ? null : getLatestSimState();
+        if (currentSim?.twin) {
+          setTwin(currentSim.twin);
+          setActiveSim(currentSim);
+        } else if (twinRes.success && twinRes.data) {
           setTwin(twinRes.data);
+          setActiveSim(null);
         }
       }
       
@@ -129,20 +117,41 @@ const Dashboard = () => {
   }, [tripId, user.id]);
 
   useEffect(() => {
+    const existingSim = getLatestSimState();
+    if (existingSim?.twin) {
+      setTwin(existingSim.twin);
+      setActiveSim(existingSim);
+    }
+
     const timer = setTimeout(() => {
       fetchDashboardData();
     }, 0);
 
-    // Listen to twin updates from simulations and storage across tabs
+    // Listen to twin updates and live isolated simulation telemetry
     const handleTwinUpdate = () => {
-      fetchDashboardData();
+      if (!getLatestSimState()?.twin) {
+        fetchDashboardData();
+      }
+    };
+    const handleSimUpdate = (e) => {
+      const sim = e.detail;
+      if (sim?.twin) {
+        setTwin(sim.twin);
+        setActiveSim(sim);
+      } else {
+        setActiveSim(null);
+        fetchDashboardData({ ignoreActiveSim: true });
+      }
     };
     window.addEventListener('twin-updated', handleTwinUpdate);
     window.addEventListener('storage', handleTwinUpdate);
+    window.addEventListener('sim-live-update', handleSimUpdate);
+
     return () => {
       clearTimeout(timer);
       window.removeEventListener('twin-updated', handleTwinUpdate);
       window.removeEventListener('storage', handleTwinUpdate);
+      window.removeEventListener('sim-live-update', handleSimUpdate);
     };
   }, [fetchDashboardData]);
 
@@ -156,8 +165,21 @@ const Dashboard = () => {
     setEmergencyMode(!emergencyMode);
   };
 
-  // Calculate dynamic driver risk score
+  // Calculate dynamic driver risk score (uses authoritative simulation risk when simulation is active)
   const calculateRisk = () => {
+    if (activeSim?.isSimulation && activeSim?.riskAssessment) {
+      const { score = 0, level = 'Low', factors = [] } = activeSim.riskAssessment;
+      let badgeColor = 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20';
+      if (level === 'Critical') {
+        badgeColor = 'bg-red-500/20 text-red-300 border-red-500/40';
+      } else if (level === 'High') {
+        badgeColor = 'bg-orange-500/15 text-orange-400 border-orange-500/30';
+      } else if (level === 'Medium') {
+        badgeColor = 'bg-amber-500/10 text-amber-400 border-amber-500/20';
+      }
+      return { score, level, badgeColor, details: factors, isSimulationRisk: true };
+    }
+
     let score = 15; // base risk score
     const details = [];
 
@@ -252,26 +274,6 @@ const Dashboard = () => {
 
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* Simulation Active Notice Banner */}
-      {simulationActive && (
-        <div className="p-4 bg-purple-950/40 border border-purple-500/40 rounded-3xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs shadow-lg shadow-purple-500/5">
-          <div className="flex items-center gap-3">
-            <span className="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-300 font-mono font-bold text-[10px] uppercase border border-purple-500/30 shrink-0">
-              Simulation Sandbox Active
-            </span>
-            <span className="text-slate-300 leading-relaxed">
-              Active Scenario: <strong className="text-white">{simulationActive.scenarioName}</strong> ({simulationActive.simulationId}). Dashboard metrics and risk scores currently reflect simulated telemetry.
-            </span>
-          </div>
-          <button
-            onClick={() => navigate('/simulator')}
-            className="px-3.5 py-1.5 bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 self-start sm:self-auto"
-          >
-            Open Simulator &rarr;
-          </button>
-        </div>
-      )}
-
       {/* Welcoming Header Banner */}
       <div className="relative overflow-hidden bg-gradient-to-r from-slate-900/80 to-purple-950/20 border border-slate-800 rounded-3xl p-6 md:p-8 shadow-xl">
         <div className="absolute top-0 right-0 w-64 h-64 bg-purple-500/10 rounded-full blur-3xl -mr-20 -mt-20"></div>
@@ -395,14 +397,21 @@ const Dashboard = () => {
 
       {/* Grid Layout: Primary Dashboard Metrics */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {/* Card 1: Vehicle Telemetry */}
-        <VehicleInfoCard vehicle={vehicle} onEditClick={() => navigate('/vehicle-setup')} />
+        {/* Card 1: Vehicle Telemetry (Always real registered vehicle) */}
+        <div className="relative">
+          {activeSim?.isSimulation && (
+            <div className="mb-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-slate-900 border border-slate-700/80 text-[10px] font-bold uppercase tracking-wider text-slate-300">
+              Registered Vehicle – Real Profile
+            </div>
+          )}
+          <VehicleInfoCard vehicle={vehicle} onEditClick={() => navigate('/vehicle-setup')} />
+        </div>
 
         {/* Card 2: Driver Risk Analysis */}
         <DashboardCard
-          title="Driver Risk Index"
+          title={riskAnalysis.isSimulationRisk ? 'Simulation Risk' : 'Real Trip Risk Index'}
           icon={Activity}
-          iconColorClass="text-purple-400"
+          iconColorClass={riskAnalysis.isSimulationRisk ? 'text-sky-400' : 'text-purple-400'}
           headerAction={
             <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${riskAnalysis.badgeColor}`}>
               {riskAnalysis.level.toUpperCase()}
