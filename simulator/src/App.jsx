@@ -3,6 +3,7 @@ import CockpitScene from './components/scene/CockpitScene.jsx';
 import CockpitOverlay from './components/hud/CockpitOverlay.jsx';
 import InstrumentCluster from './components/hud/InstrumentCluster.jsx';
 import TouchControls from './components/hud/TouchControls.jsx';
+import SimRoadAhead from './components/hud/SimRoadAhead.jsx';
 import EnvironmentPanel from './components/panel/EnvironmentPanel.jsx';
 import { useSimStore } from './store/useSimStore.js';
 import { startRealtimeBridge, stopRealtimeBridge, publishNow } from './services/socketClient.js';
@@ -86,6 +87,7 @@ export default function App() {
         {/* Main 3D Cockpit Viewport */}
         <main className="flex-1 relative min-w-0 h-full overflow-hidden">
           <CockpitScene />
+          <SimRoadAhead />
 
           {/* Floating Instrument Cluster & On-Screen Controls */}
           <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 pointer-events-none z-10">

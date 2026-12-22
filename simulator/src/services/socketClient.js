@@ -1,5 +1,6 @@
 import { io } from 'socket.io-client';
 import { useSimStore } from '../store/useSimStore.js';
+import { computeVirtualPosition } from '../physics/virtualCorridor.js';
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
 
@@ -86,6 +87,60 @@ export async function emitReset(sessionId) {
   }
 }
 
+export function pushSimLocationNow() {
+  if (!socket || !socket.connected) return;
+  const s = useSimStore.getState();
+  const pos = computeVirtualPosition({
+    startOffsetKm: s.startOffsetKm,
+    odometerKm: s.vehicle.odometerKm,
+    laneOffsetM: s.vehicle.laneOffset,
+    gear: s.vehicle.gear,
+    headingOverride: s.headingOverride
+  });
+  socket.emit('sim:roadahead:location-update', {
+    simulationSessionId: s.roadAheadSessionId,
+    simVehicleId: s.simVehicleId,
+    latitude: pos.latitude,
+    longitude: pos.longitude,
+    heading: pos.heading,
+    speed: Math.round(s.vehicle.speed)
+  });
+}
+
+export function reportSimHazard({ type, severity, description }) {
+  return new Promise((resolve, reject) => {
+    if (!socket || !socket.connected) {
+      reject(new Error('Simulator backend is disconnected.'));
+      return;
+    }
+    const s = useSimStore.getState();
+    const pos = computeVirtualPosition({
+      startOffsetKm: s.startOffsetKm,
+      odometerKm: s.vehicle.odometerKm,
+      laneOffsetM: s.vehicle.laneOffset,
+      gear: s.vehicle.gear,
+      headingOverride: s.headingOverride
+    });
+    socket.emit(
+      'sim:roadahead:report-hazard',
+      {
+        simulationSessionId: s.roadAheadSessionId,
+        simVehicleId: s.simVehicleId,
+        type,
+        severity,
+        description,
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        heading: pos.heading
+      },
+      (ack) => {
+        if (ack?.success) resolve(ack);
+        else reject(new Error(ack?.error || 'Failed to report simulated hazard'));
+      }
+    );
+  });
+}
+
 export function startRealtimeBridge() {
   if (socket) return socket;
 
@@ -102,8 +157,9 @@ export function startRealtimeBridge() {
 
   socket.on('connect', () => {
     useSimStore.getState().setConnectionStatus('connected', null);
-    // Push initial state immediately upon connection
+    // Push initial state and virtual RoadAhead location immediately upon connection
     publishNow();
+    pushSimLocationNow();
   });
 
   socket.on('disconnect', () => {
@@ -121,11 +177,23 @@ export function startRealtimeBridge() {
     }
   });
 
+  socket.on('sim:roadahead:hazard-alert', (alert) => {
+    const s = useSimStore.getState();
+    if (alert?.isSimulation && alert?.simulationSessionId === s.roadAheadSessionId) {
+      s.addRoadAheadAlert(alert);
+    }
+  });
+
   // Periodic telemetry publish (4 Hz for smooth real-time updates without flooding DB)
+  let tickCount = 0;
   publishTimer = setInterval(() => {
     const s = useSimStore.getState();
     if (s.running || s.emergencySosActive) {
       publishNow();
+    }
+    tickCount += 1;
+    if (tickCount % 4 === 0) {
+      pushSimLocationNow();
     }
   }, 250);
 

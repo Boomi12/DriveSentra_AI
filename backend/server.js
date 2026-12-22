@@ -21,6 +21,7 @@ import tripRouter from './routes/trip.js';
 import driverRouter from './routes/driver.js';
 import emergencyRouter from './routes/emergency.js';
 import simBridgeRouter, { attachSimSocket } from './routes/simBridge.js';
+import roadaheadRouter, { attachRoadAheadSocket } from './routes/roadahead.js';
 
 // Load environment variables
 dotenv.config();
@@ -34,6 +35,7 @@ const io = new SocketIOServer(httpServer, {
   }
 });
 attachSimSocket(io);
+attachRoadAheadSocket(io);
 
 const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/drivesentra';
@@ -80,6 +82,7 @@ app.use('/api/trip', tripRouter);
 app.use('/api/driver', driverRouter);
 app.use('/api/emergency', emergencyRouter);
 app.use('/api/sim', simBridgeRouter);
+app.use('/api/roadahead', roadaheadRouter);
 
 // Health Check API
 app.get('/api/health', (req, res) => {

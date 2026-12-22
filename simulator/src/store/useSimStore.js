@@ -47,6 +47,12 @@ const initialDriver = {
 
 export const useSimStore = create((set, get) => ({
   simulationSessionId: newSessionId(),
+  // Isolated RoadAhead virtual highway session identity (shared between two tabs to demo V2V)
+  simVehicleId: 'VEH_' + Math.random().toString(36).substring(2, 7).toUpperCase(),
+  roadAheadSessionId: 'SIM3D_HIGHWAY_1',
+  startOffsetKm: 0,
+  headingOverride: null, // null = auto (0° North in D/N, 180° South in R)
+  roadAheadAlerts: [],
   running: false,
   connectionStatus: 'disconnected', // connected | connecting | disconnected | error
   lastSyncAt: null,
@@ -70,6 +76,18 @@ export const useSimStore = create((set, get) => ({
 
   setConnectionStatus: (status, syncError = null) => set({ connectionStatus: status, syncError }),
   setSyncFeedback: (riskAssessment) => set({ lastSyncAt: Date.now(), ...(riskAssessment ? { riskAssessment } : {}) }),
+
+  setRoadAheadSessionId: (val) => set({ roadAheadSessionId: String(val || 'SIM3D_HIGHWAY_1').toUpperCase().replace(/[^A-Z0-9_-]/g, '') }),
+  setStartOffsetKm: (km) => set({ startOffsetKm: Math.max(0, Math.min(200, Number(km) || 0)) }),
+  setHeadingOverride: (h) => set({ headingOverride: h === null ? null : Number(h) }),
+  addRoadAheadAlert: (alert) => set((s) => {
+    const id = alert?.hazard?.id;
+    if (!id || s.roadAheadAlerts.some((a) => a.hazard?.id === id)) return s;
+    return { roadAheadAlerts: [alert, ...s.roadAheadAlerts].slice(0, 4) };
+  }),
+  dismissRoadAheadAlert: (id) => set((s) => ({
+    roadAheadAlerts: s.roadAheadAlerts.filter((a) => a.hazard?.id !== id)
+  })),
 
   setInput: (key, value) => set((s) => ({ inputs: { ...s.inputs, [key]: value } })),
 

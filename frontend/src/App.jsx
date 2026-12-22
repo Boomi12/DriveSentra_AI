@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
-import { Compass, Calendar, Activity, BrainCircuit, Shield, Menu, X, LayoutDashboard, Sliders, LogOut, Gauge, Eye, ShieldAlert, History, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Compass, Calendar, Activity, BrainCircuit, Shield, Menu, X, LayoutDashboard, Sliders, LogOut, Gauge, Eye, ShieldAlert, History, Radio, ChevronLeft, ChevronRight } from 'lucide-react';
 
 import JourneyCompanion from './pages/JourneyCompanion';
 import TripPlanner from './pages/TripPlanner';
@@ -15,11 +15,14 @@ import VehicleIntelligence from './pages/VehicleIntelligence';
 import DriverMonitoring from './pages/DriverMonitoring';
 import EmergencyAlerts from './pages/EmergencyAlerts';
 import DriverLogs from './pages/DriverLogs';
+import RoadAhead from './pages/RoadAhead';
+import { disconnectRoadAhead } from './services/roadahead';
 
 // Import Protected Route Guard
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
 import LiveSimStrip from './components/LiveSimStrip';
+import RoadAheadAlertOverlay from './components/RoadAheadAlertOverlay';
 
 import './App.css';
 
@@ -149,6 +152,7 @@ const DashboardLayout = ({ children }) => {
   }, []);
 
   const handleLogout = () => {
+    disconnectRoadAhead();
     localStorage.removeItem('gd_token');
     localStorage.removeItem('gd_user');
     localStorage.removeItem('gd_vehicle');
@@ -183,7 +187,8 @@ const DashboardLayout = ({ children }) => {
     { name: 'Vehicle Intelligence', path: '/vehicle-intelligence', icon: Gauge },
     { name: 'Driver Monitoring', path: '/driver-monitoring', icon: Eye },
     { name: 'Emergency Alerts', path: '/emergency-alerts', icon: ShieldAlert },
-    { name: 'Driver Logs', path: '/driver-logs', icon: History }
+    { name: 'Driver Logs', path: '/driver-logs', icon: History },
+    { name: 'RoadAhead', path: '/roadahead', icon: Radio }
   ];
 
   const toggleMobileMenu = () => setMobileMenuOpen(!mobileMenuOpen);
@@ -468,6 +473,7 @@ const DashboardLayout = ({ children }) => {
             <LiveSimStrip />
             {children}
           </div>
+          <RoadAheadAlertOverlay />
         </main>
       </div>
     </div>
@@ -495,6 +501,7 @@ const App = () => {
           <Route path="/driver-monitoring" element={<ProtectedRoute><DriverMonitoring /></ProtectedRoute>} />
           <Route path="/emergency-alerts" element={<ProtectedRoute><EmergencyAlerts /></ProtectedRoute>} />
           <Route path="/driver-logs" element={<ProtectedRoute><DriverLogs /></ProtectedRoute>} />
+          <Route path="/roadahead" element={<ProtectedRoute><RoadAhead /></ProtectedRoute>} />
 
           {/* Root Redirects */}
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
