@@ -27,6 +27,10 @@ import { getWeatherData } from '../utils/weather.js';
 
 const router = express.Router();
 
+// Convert Mongoose subdocument arrays into plain JS objects before passing to timePlanner helpers
+const toPlainTimeline = (tl = []) =>
+  (tl || []).map((item) => (item && typeof item.toObject === 'function' ? item.toObject() : { ...item }));
+
 // Helper to sync itinerary changes to digital twin & agents
 async function syncItineraryTwin(tripId, itinerary) {
   let twinState = await DigitalTwin.findOne({ tripId });
@@ -589,7 +593,7 @@ router.patch('/:tripId/waypoint/:waypointId', async (req, res) => {
     };
 
     // Propagate schedule dynamically to all downstream stops
-    const rescheduled = recalculateSchedule(itinerary.timeline, tripDetails);
+    const rescheduled = recalculateSchedule(toPlainTimeline(itinerary.timeline), tripDetails);
     itinerary.timeline = rescheduled;
     itinerary.roundTripMetrics = calculateRoundTripMetrics(rescheduled, tripDetails.source, tripDetails.destination, tripDetails.sourceCoords, tripDetails.destinationCoords);
     await itinerary.save();
@@ -632,7 +636,7 @@ router.post('/insert-stop', async (req, res) => {
       ...tripDetails
     };
 
-    const updatedTimeline = insertStopAtPosition(itinerary.timeline, stop, insertIndex, details);
+    const updatedTimeline = insertStopAtPosition(toPlainTimeline(itinerary.timeline), stop, insertIndex, details);
     itinerary.timeline = updatedTimeline;
     itinerary.roundTripMetrics = calculateRoundTripMetrics(updatedTimeline, details.source, details.destination, details.sourceCoords, details.destinationCoords);
     await itinerary.save();
@@ -675,7 +679,7 @@ router.post('/remove-stop', async (req, res) => {
     };
 
     const target = stopId !== undefined ? stopId : index;
-    const updatedTimeline = removeStopAtPosition(itinerary.timeline, target, details);
+    const updatedTimeline = removeStopAtPosition(toPlainTimeline(itinerary.timeline), target, details);
     itinerary.timeline = updatedTimeline;
     itinerary.roundTripMetrics = calculateRoundTripMetrics(updatedTimeline, details.source, details.destination, details.sourceCoords, details.destinationCoords);
     await itinerary.save();
@@ -717,7 +721,7 @@ router.post('/reorder-stops', async (req, res) => {
       ...tripDetails
     };
 
-    const updatedTimeline = reorderStops(itinerary.timeline, fromIndex, toIndex, details);
+    const updatedTimeline = reorderStops(toPlainTimeline(itinerary.timeline), fromIndex, toIndex, details);
     itinerary.timeline = updatedTimeline;
     itinerary.roundTripMetrics = calculateRoundTripMetrics(updatedTimeline, details.source, details.destination, details.sourceCoords, details.destinationCoords);
     await itinerary.save();
@@ -760,7 +764,7 @@ router.post('/update-duration', async (req, res) => {
     };
 
     const target = stopId !== undefined ? stopId : index;
-    const updatedTimeline = updateStopDuration(itinerary.timeline, target, duration, details);
+    const updatedTimeline = updateStopDuration(toPlainTimeline(itinerary.timeline), target, duration, details);
     itinerary.timeline = updatedTimeline;
     itinerary.roundTripMetrics = calculateRoundTripMetrics(updatedTimeline, details.source, details.destination, details.sourceCoords, details.destinationCoords);
     await itinerary.save();
@@ -803,7 +807,7 @@ router.post('/toggle-pin', async (req, res) => {
     };
 
     const target = stopId !== undefined ? stopId : index;
-    const updatedTimeline = updateStopPinnedTime(itinerary.timeline, target, isPinned, pinnedTime, details);
+    const updatedTimeline = updateStopPinnedTime(toPlainTimeline(itinerary.timeline), target, isPinned, pinnedTime, details);
     itinerary.timeline = updatedTimeline;
     itinerary.roundTripMetrics = calculateRoundTripMetrics(updatedTimeline, details.source, details.destination, details.sourceCoords, details.destinationCoords);
     await itinerary.save();

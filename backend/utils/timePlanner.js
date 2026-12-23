@@ -1238,9 +1238,14 @@ export async function generateAccurateItinerary(input) {
       const transitToAtt = getTravelTimeWithCoords(currentLoc, att.name, source, destination, currentCoords, attCoords);
       const attArrival = currentTime + transitToAtt;
 
-      // Ensure day 1 attractions fit before 08:30 PM (before dinner & overnight check-in)
-      if (attArrival + (specs.duration || 60) > timeToMinutes("08:30 PM")) {
+      // Ensure day 1 attractions fit before 08:30 PM AND finish before the attraction's closing time
+      const attDuration = specs.duration || 60;
+      const attCloseMins = (specs.close && specs.close !== '24 hours') ? timeToMinutes(specs.close) : null;
+      if (attArrival + attDuration > timeToMinutes("08:30 PM")) {
         continue; // Keep in attractionPool for Day 2!
+      }
+      if (attCloseMins !== null && attArrival + attDuration > attCloseMins) {
+        continue; // Do not schedule past closing time; keep for next day!
       }
 
       const status = getPlaceTimeStatus(att.name, minutesToTime(attArrival));
@@ -1275,7 +1280,8 @@ export async function generateAccurateItinerary(input) {
     timeline.push({
       day: 2,
       time: "09:00 AM",
-      endTime: "09:00 AM",
+      endTime: "09:15 AM",
+      duration: 15,
       place: `Check out from ${resolvedOvernightHalt}`,
       purpose: "Hotel Checkout",
       reason: `Check out of ${resolvedOvernightHalt} and prepare for Day 2 exploration and return journey to ${source}.`,
@@ -1287,6 +1293,7 @@ export async function generateAccurateItinerary(input) {
       placeId: haltSpecs.placeId || `halt_${resolvedOvernightHalt.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
       address: haltSpecs.address || `${resolvedOvernightHalt}, ${destination}`
     });
+    currentTime = timeToMinutes("09:15 AM");
 
     // Day 2 Morning Sightseeing (subject to return departure window)
     const returnTransitEst = getTravelTimeWithCoords(currentLoc, source, source, destination, currentCoords, sourceCoords);
@@ -1429,7 +1436,8 @@ export async function generateAccurateItinerary(input) {
         timeline.push({
           day,
           time: "09:00 AM",
-          endTime: "09:00 AM",
+          endTime: "09:15 AM",
+          duration: 15,
           place: isFinalDay ? `Check out from ${resolvedOvernightHalt}` : `Depart from ${resolvedOvernightHalt}`,
           purpose: isFinalDay ? "Hotel Checkout" : "Hotel Departure",
           reason: isFinalDay ? `Check out of ${resolvedOvernightHalt} for return journey.` : `Depart from ${resolvedOvernightHalt} for Day ${day} exploration.`,
@@ -1505,6 +1513,166 @@ export async function generateAccurateItinerary(input) {
   return scheduledTimeline;
 }
 
+/**
+ * Constraint-aware Automatic Itinerary Optimizer
+ * ----------------------------------------------
+ * Rearranges flexible (unpinned) Sightseeing attractions within their valid
+ * day window based on:
+ *   1. Opening & closing hours (full visit must finish before close)
+ *   2. Minimal waiting time (earlier-opening stops naturally go earlier)
+ *   3. Closing-time urgency (earliest closing first)
+ *   4. Geographical proximity / travel time between stops
+ *   5. Evening preference (e.g., Brindavan Gardens scheduled late afternoon)
+ *
+ * Strictly preserves: Departure, onward rest, Arrival, Overnight Stay,
+ * Hotel Checkout, user-pinned stops, Return-leg rest & EV Charging, Return Arrival.
+ */
+export function optimizeItineraryTimeline(timeline, tripDetails = {}) {
+  if (!timeline || timeline.length <= 3) return recalculateSchedule(timeline, tripDetails);
+
+  const list = timeline.map((item) => (item && typeof item.toObject === 'function' ? item.toObject() : { ...item }));
+  const source = tripDetails.source || list[0]?.place || 'Bangalore';
+  const destination = tripDetails.destination || 'Mysore';
+
+  const isFlexibleAttraction = (item) => {
+    if (!item || item.isPinned || item.isOvernight || item.isReturnArrival) return false;
+    const p = (item.purpose || '').toLowerCase();
+    const n = (item.place || '').toLowerCase();
+    if (
+      p === 'departure' ||
+      p === 'arrival' ||
+      p === 'return arrival' ||
+      p === 'overnight stay' ||
+      p === 'resort check-in' ||
+      p === 'hotel checkout' ||
+      p === 'hotel departure' ||
+      p === 'ev charging' ||
+      p === 'ev fast charging' ||
+      p === 'refueling' ||
+      p === 'lunch break' ||
+      p === 'dinner break' ||
+      n.includes('(return)') ||
+      n.includes('(return leg)') ||
+      n.startsWith('check out from') ||
+      n.startsWith('depart from')
+    ) {
+      return false;
+    }
+    return p === 'sightseeing' || p === 'attraction';
+  };
+
+  // Identify Day 2 sightseeing window (between Checkout/Overnight and first return-leg/lunch anchor)
+  const overnightIdx = list.findIndex((t) => t.isOvernight || t.purpose === 'Overnight Stay' || t.purpose === 'Resort Check-in');
+  const startWindowIdx = overnightIdx !== -1
+    ? (list[overnightIdx + 1] && (list[overnightIdx + 1].purpose === 'Hotel Checkout' || list[overnightIdx + 1].purpose === 'Hotel Departure')
+        ? overnightIdx + 2
+        : overnightIdx + 1)
+    : -1;
+
+  if (startWindowIdx === -1 || startWindowIdx >= list.length) {
+    return recalculateSchedule(list, tripDetails);
+  }
+
+  // Pull ALL flexible unpinned attractions across Day 1 (if late night) and Day 2 into one optimization pool
+  const pool = [];
+  const fixedList = [];
+
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (isFlexibleAttraction(item)) {
+      pool.push(item);
+    } else {
+      fixedList.push(item);
+    }
+  }
+
+  if (pool.length <= 1) {
+    return recalculateSchedule(list, tripDetails);
+  }
+
+  // Locate insertion point in fixedList: immediately after Hotel Checkout (or Overnight Stay)
+  const fOvernightIdx = fixedList.findIndex((t) => t.isOvernight || t.purpose === 'Overnight Stay' || t.purpose === 'Resort Check-in');
+  let insertAnchor = fOvernightIdx + 1;
+  if (fixedList[insertAnchor] && (fixedList[insertAnchor].purpose === 'Hotel Checkout' || fixedList[insertAnchor].purpose === 'Hotel Departure')) {
+    insertAnchor += 1;
+  }
+
+  const prevAnchor = fixedList[insertAnchor - 1];
+  let currPlace = prevAnchor?.place || destination;
+  let currCoords = { lat: prevAnchor?.lat, lng: prevAnchor?.lng };
+  let currMins = timeToMinutes(prevAnchor?.endTime || prevAnchor?.time || '09:15 AM');
+  if (currMins < timeToMinutes('08:30 AM')) currMins = timeToMinutes('08:30 AM');
+
+  const orderedPool = [];
+  const remaining = [...pool];
+
+  while (remaining.length > 0) {
+    let bestIdx = 0;
+    let bestScore = Infinity;
+
+    for (let j = 0; j < remaining.length; j++) {
+      const cand = remaining[j];
+      const specs = getPlaceSpecs(cand.place) || {};
+      const candCoords = { lat: cand.lat || specs.lat, lng: cand.lng || specs.lng };
+      const transit = getTravelTimeWithCoords(currPlace, cand.place, source, destination, currCoords, candCoords);
+      const arrMins = currMins + transit;
+      const dur = Number(cand.duration || specs.duration || 60);
+
+      const openStr = specs.open || specs.openTime;
+      const closeStr = specs.close || specs.closeTime;
+      const hasHours = openStr && openStr !== '24 hours' && closeStr;
+
+      let score = transit * 1.4; // Prefer closer stops
+
+      if (hasHours) {
+        const openMins = timeToMinutes(openStr);
+        const closeMins = timeToMinutes(closeStr);
+        const waitMins = arrMins < openMins ? openMins - arrMins : 0;
+        const effectiveStart = Math.max(arrMins, openMins);
+        const finishMins = effectiveStart + dur;
+
+        if (finishMins > closeMins) {
+          score += 50000 + (finishMins - closeMins) * 10; // Heavy penalty if it would miss closing time!
+        } else {
+          // Prefer minimal waiting + earlier closing time (EDF)
+          score += waitMins * 2.0;
+          score += (closeMins - 1020) * 0.35; // 17:00 = 1020; earlier closings slightly prioritized
+          // Keep evening-preferred attractions (like Brindavan Gardens) slightly later if afternoon allows
+          if (specs.bestTime === 'evening' && remaining.length > 1 && effectiveStart < timeToMinutes('02:30 PM')) {
+            score += 220;
+          }
+        }
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestIdx = j;
+      }
+    }
+
+    const [chosen] = remaining.splice(bestIdx, 1);
+    const chosenSpecs = getPlaceSpecs(chosen.place) || {};
+    const chosenCoords = { lat: chosen.lat || chosenSpecs.lat, lng: chosen.lng || chosenSpecs.lng };
+    const transit = getTravelTimeWithCoords(currPlace, chosen.place, source, destination, currCoords, chosenCoords);
+    let arrMins = currMins + transit;
+    const openStr = chosenSpecs.open || chosenSpecs.openTime;
+    if (openStr && openStr !== '24 hours') {
+      arrMins = Math.max(arrMins, timeToMinutes(openStr));
+    }
+    chosen.day = (fixedList[fOvernightIdx]?.day || 1) + 1;
+    chosen.autoFixed = true;
+    chosen.autoFixMessage = 'Automatically sequenced for operating hours & travel efficiency';
+    orderedPool.push(chosen);
+
+    currMins = arrMins + Number(chosen.duration || chosenSpecs.duration || 60);
+    currPlace = chosen.place;
+    currCoords = chosenCoords;
+  }
+
+  fixedList.splice(insertAnchor, 0, ...orderedPool);
+  return recalculateSchedule(fixedList, tripDetails);
+}
+
 // Auto-repair Timeline schedules
 export function autoRepairTimeline(timeline, tripDetails) {
   const { source, destination, startTime = "09:00 AM" } = tripDetails;
@@ -1514,19 +1682,48 @@ export function autoRepairTimeline(timeline, tripDetails) {
     return { success: true, timeline: initialValidation.timeline, autoApplied: false };
   }
 
+  // Never reorder protected structural events (departure, return, overnight, checkout, pinned, return rest stops)
+  const isProtectedStop = (item) => {
+    if (!item) return true;
+    const p = (item.purpose || '').toLowerCase();
+    const n = (item.place || '').toLowerCase();
+    return Boolean(
+      item.isPinned ||
+      item.isOvernight ||
+      item.isReturnArrival ||
+      p === 'departure' ||
+      p === 'return arrival' ||
+      p === 'overnight stay' ||
+      p === 'resort check-in' ||
+      p === 'hotel checkout' ||
+      p === 'hotel departure' ||
+      n.includes('(return)') ||
+      n.startsWith('check out from') ||
+      n.startsWith('depart from')
+    );
+  };
+
   // Find the first index with timing warning (excluding fatigue warning)
   const badIndex = initialValidation.timeline.findIndex(item => 
+    !isProtectedStop(item) &&
     item.warning && (item.warning.includes("closed") || item.warning.includes("visit time") || item.warning.includes("cannot be visited"))
   );
 
   if (badIndex === -1) {
-    return { success: false, timeline: initialValidation.timeline, autoApplied: false };
+    return { success: false, timeline: initialValidation.timeline, autoApplied: false, overallWarning: initialValidation.overallWarning };
   }
+
+  // Determine overnight boundary so Day 2/return stops never jump before Day 1 overnight stay
+  const badItemDay = initialValidation.timeline[badIndex]?.day || 1;
+  const minAllowedIndex = badItemDay > 1
+    ? Math.max(1, initialValidation.timeline.findIndex(t => (t.day || 1) === badItemDay && !t.isOvernight && t.purpose !== 'Hotel Checkout' && t.purpose !== 'Hotel Departure'))
+    : 1;
 
   const options = [];
 
-  // OPTION A: Shift earlier
-  for (let newIdx = badIndex - 1; newIdx >= 1; newIdx--) {
+  // OPTION A: Shift earlier (strictly within allowed day boundary and never past protected accommodation)
+  for (let newIdx = badIndex - 1; newIdx >= minAllowedIndex; newIdx--) {
+    if (isProtectedStop(timeline[newIdx])) continue;
     const newTimeline = [...timeline.map(item => ({ ...item }))];
     const [target] = newTimeline.splice(badIndex, 1);
     newTimeline.splice(newIdx, 0, target);
@@ -1542,8 +1739,8 @@ export function autoRepairTimeline(timeline, tripDetails) {
     }
   }
 
-  // OPTION B: Swap with neighbors
-  if (badIndex > 1) {
+  // OPTION B: Swap with non-protected neighbors on the same day
+  if (badIndex > minAllowedIndex && !isProtectedStop(timeline[badIndex - 1])) {
     const newTimeline = [...timeline.map(item => ({ ...item }))];
     
     // Swap elements
@@ -1565,7 +1762,7 @@ export function autoRepairTimeline(timeline, tripDetails) {
       });
     }
   }
-  if (badIndex < timeline.length - 1) {
+  if (badIndex < timeline.length - 1 && !isProtectedStop(timeline[badIndex + 1]) && (timeline[badIndex + 1].day || 1) === badItemDay) {
     const newTimeline = [...timeline.map(item => ({ ...item }))];
     
     // Swap elements
@@ -1634,6 +1831,15 @@ export function autoRepairTimeline(timeline, tripDetails) {
     });
 
     const finalVal = validateTimeline(updatedTimeline, tripDetails);
+    // Only claim Auto-Fixed when ALL constraints (including pinned reservations) are genuinely satisfied
+    if (!finalVal.success) {
+      return {
+        success: false,
+        timeline: initialValidation.timeline,
+        autoApplied: false,
+        overallWarning: finalVal.overallWarning || 'Auto-fix did not resolve all scheduling or reservation conflicts.'
+      };
+    }
     return {
       success: true,
       timeline: finalVal.timeline,
@@ -1713,7 +1919,12 @@ export function validateTimeline(timeline, tripDetails) {
   const scheduled = recalculateSchedule(timeline, tripDetails);
 
   let overallWarning = null;
-  const hardConflict = scheduled.find(v => v.warning?.includes("Hard constraint conflict"));
+  const hardConflict = scheduled.find(v =>
+    v.isPinnedConflict ||
+    v.hasConflict ||
+    v.warning?.includes("Pinned reservation conflict") ||
+    v.warning?.includes("Hard constraint conflict")
+  );
   const fatigueWarning = scheduled.find(v => v.warning?.includes("Driver fatigue advisory"));
   const closedWarning = scheduled.find(v => v.warning?.includes("closed"));
   const durationWarning = scheduled.find(v => v.warning?.includes("exceeds"));
@@ -1791,9 +2002,16 @@ export function recalculateSchedule(timeline, tripDetails = {}, options = {}) {
 
     // 2. Identify Stop Types
     const placeLower = (item.place || '').toLowerCase();
-    const isDeparture = i === 0 || item.purpose === 'Departure' || placeLower.includes(`start from ${srcLower}`) || placeLower.includes(`depart from ${srcLower}`);
+    const isCheckout =
+      item.purpose === 'Hotel Checkout' ||
+      item.purpose === 'Hotel Departure' ||
+      placeLower.startsWith('check out from') ||
+      placeLower.startsWith('checkout from') ||
+      placeLower.startsWith('depart from');
+    const isDeparture = i === 0 || item.purpose === 'Departure' || placeLower.includes(`start from ${srcLower}`) || (placeLower.includes(`depart from ${srcLower}`) && !isCheckout);
     const isReturn = item.purpose === 'Return Arrival' || item.isReturnArrival || placeLower.includes(`arrive at ${srcLower}`) || placeLower.includes(`return to ${srcLower}`);
-    const isOvernight = item.purpose === 'Overnight Stay' || item.purpose === 'Resort Check-in' || item.isOvernight || placeLower.includes('overnight');
+    // Exclude Hotel Checkout / Departure from overnight detection (even if the hotel name contains "Overnight Stay")
+    const isOvernight = !isCheckout && (item.purpose === 'Overnight Stay' || item.purpose === 'Resort Check-in' || item.isOvernight || placeLower.includes('overnight'));
 
     // 3. Resolve Coordinates & Place Specs
     const specs = getPlaceSpecs(item.place) || {};
@@ -1813,14 +2031,23 @@ export function recalculateSchedule(timeline, tripDetails = {}, options = {}) {
     item.placeId = item.placeId || specs.placeId || `mock_${(item.place || 'place').toLowerCase().replace(/[^a-z0-9]/g, '')}`;
     item.address = item.address || specs.address || `${item.place}, ${safeDestination}`;
 
-    // 4. Multi-Day Rollover & Overnight Transitions
+    // 4. Multi-Day Rollover & Overnight Transitions (strictly bounded by durationDays if provided)
+    const maxDurationDays = Number(tripDetails.durationDays || 0);
     if (i > 0) {
       const prevStop = rescheduled[i - 1];
-      const prevWasOvernight = prevStop.isOvernight || prevStop.purpose === 'Overnight Stay' || prevStop.purpose === 'Resort Check-in';
-      if (prevWasOvernight || (item.day && item.day > prevStop.day)) {
-        currentDay = (prevStop.day || 1) + 1;
-        // Day 2 (or next day) resumes at 08:30 AM from the overnight accommodation
-        currentMinutes = timeToMinutes("08:30 AM");
+      const prevWasOvernight = Boolean(prevStop.isOvernight) || prevStop.purpose === 'Overnight Stay' || prevStop.purpose === 'Resort Check-in';
+      const nextDayRequested = prevWasOvernight || (item.day && item.day > prevStop.day);
+      if (nextDayRequested) {
+        const candidateDay = (prevStop.day || 1) + 1;
+        currentDay = maxDurationDays > 0 ? Math.min(candidateDay, maxDurationDays) : candidateDay;
+        const nextDayMorning = timeToMinutes("08:30 AM");
+        const prevEndMins = timeToMinutes(prevStop.endTime || prevStop.time);
+        const prevStartMins = timeToMinutes(prevStop.time);
+        const finishedInMorning = prevEndMins >= nextDayMorning && prevEndMins < timeToMinutes("06:00 PM") && (prevStartMins >= timeToMinutes("06:00 PM") || prevStartMins < timeToMinutes("06:00 AM"));
+        // Never rewind checkout before an overnight stay actually finishes!
+        currentMinutes = (prevWasOvernight && finishedInMorning)
+          ? Math.max(nextDayMorning, prevEndMins)
+          : nextDayMorning;
         timeSinceLastBreak = 0;
         previousPlace = prevStop.place;
         prevCoords = { lat: prevStop.lat, lng: prevStop.lng };
@@ -1832,7 +2059,8 @@ export function recalculateSchedule(timeline, tripDetails = {}, options = {}) {
     // 5. Travel Transit Time & Distance from Preceding Stop
     let transit = 0;
     let distanceKm = 0;
-    if (i > 0) {
+    const prevWasOvernightStay = i > 0 && Boolean(rescheduled[i - 1]?.isOvernight);
+    if (i > 0 && !(prevWasOvernightStay && isCheckout)) {
       transit = getTravelTimeWithCoords(previousPlace, item.place, source, destination, prevCoords, itemCoords);
       if (prevCoords && itemCoords && prevCoords.lat && itemCoords.lat) {
         distanceKm = Math.round(getHaversineDistance(prevCoords.lat, prevCoords.lng, itemCoords.lat, itemCoords.lng) * 1.3);
@@ -1852,8 +2080,15 @@ export function recalculateSchedule(timeline, tripDetails = {}, options = {}) {
     let duration = 60;
     if (isDeparture || isReturn) {
       duration = 0;
+    } else if (isCheckout) {
+      duration = (item.duration !== undefined && item.duration !== null && Number(item.duration) > 0 && Number(item.duration) <= 60)
+        ? Number(item.duration)
+        : 15; // Realistic 15-min hotel checkout/departure (never 480m lodging default!)
     } else if (isOvernight) {
-      duration = 600; // overnight rest interval
+      // Respect user-adjusted accommodation duration (e.g. 2h or 3h); default to 10h (600m) only when unset
+      duration = (item.duration !== undefined && item.duration !== null && !isNaN(Number(item.duration)) && Number(item.duration) > 0)
+        ? Number(item.duration)
+        : 600;
     } else if (item.duration !== undefined && item.duration !== null && !isNaN(Number(item.duration))) {
       duration = Number(item.duration);
     } else if (item.purpose === 'EV Charging' || item.place.toLowerCase().includes('charger') || item.place.toLowerCase().includes('ev fast')) {
@@ -2056,7 +2291,58 @@ export function insertStopAtPosition(timeline, arg1, arg2, arg3) {
   list.splice(targetIndex, 0, stopToAdd);
   const safeDetails = (tripDetails && typeof tripDetails === 'object') ? tripDetails : {};
   if (!safeDetails.source && list[0]?.place) safeDetails.source = list[0].place;
-  return recalculateSchedule(list, safeDetails);
+
+  // Automatically optimize all flexible attractions for operating hours, closing urgency, and proximity.
+  // Keep daytime Day 1 insertions on Day 1 when feasible; pull into optimizer when Day 1 stop is closed/late-night or on Day 2+.
+  const hasOvernight = list.some((t) => t.isOvernight || t.purpose === 'Overnight Stay' || t.purpose === 'Resort Check-in');
+  if (hasOvernight && !stopToAdd.isPinned && !stopToAdd.isOvernight && (purpose === 'Sightseeing' || purpose === 'Attraction')) {
+    const preCheck = recalculateSchedule(list, safeDetails);
+    const insIdx = preCheck.findIndex((t) => t.id === stopToAdd.id);
+    const ovIdx = preCheck.findIndex((t) => t.isOvernight || t.purpose === 'Overnight Stay' || t.purpose === 'Resort Check-in');
+    const isInsertedOnDay2 = insIdx > ovIdx;
+    const isClosedOnDay1 = insIdx !== -1 && ovIdx !== -1 && insIdx < ovIdx && !preCheck[insIdx].isOpen;
+    if (isInsertedOnDay2 || isClosedOnDay1) {
+      return optimizeItineraryTimeline(list, safeDetails);
+    }
+    return preCheck;
+  }
+
+  let scheduled = recalculateSchedule(list, safeDetails);
+
+  // Intelligent operating-hours auto-reschedule:
+  // If an unpinned stop inserted before a Day 1 overnight stay lands outside its open hours
+  // (e.g. Mysore Palace/Zoo at 11:00 PM / 1:10 AM), automatically move it to Day 2 after Checkout.
+  if (!stopToAdd.isPinned && !stopToAdd.isOvernight && specs.open && specs.open !== '24 hours' && specs.close) {
+    const insertedIdx = scheduled.findIndex((t) => t.id === stopToAdd.id);
+    const overnightIdx = scheduled.findIndex((t) => t.isOvernight || t.purpose === 'Overnight Stay' || t.purpose === 'Resort Check-in');
+    if (insertedIdx !== -1 && overnightIdx !== -1 && insertedIdx < overnightIdx) {
+      const inserted = scheduled[insertedIdx];
+      const openMins = timeToMinutes(specs.open);
+      const closeMins = timeToMinutes(specs.close);
+      const arrMins = timeToMinutes(inserted.time);
+      const isClosedOrPast = !inserted.isOpen || arrMins >= closeMins || arrMins + (inserted.duration || 60) > closeMins || arrMins < openMins;
+
+      if (isClosedOrPast) {
+        const moved = [...list];
+        const removeAt = moved.findIndex((t) => t.id === stopToAdd.id);
+        if (removeAt !== -1) {
+          const [item] = moved.splice(removeAt, 1);
+          const nextOvernightIdx = moved.findIndex((t) => t.isOvernight || t.purpose === 'Overnight Stay' || t.purpose === 'Resort Check-in');
+          let nextIdx = nextOvernightIdx + 1;
+          if (moved[nextIdx] && (moved[nextIdx].purpose === 'Hotel Checkout' || moved[nextIdx].purpose === 'Hotel Departure')) {
+            nextIdx += 1;
+          }
+          item.day = (moved[nextOvernightIdx]?.day || 1) + 1;
+          item.autoFixed = true;
+          item.autoFixMessage = `Moved to Day ${item.day} to fit operating hours (${specs.open} - ${specs.close})`;
+          moved.splice(nextIdx, 0, item);
+          scheduled = recalculateSchedule(moved, safeDetails);
+        }
+      }
+    }
+  }
+
+  return scheduled;
 }
 
 // Remove stop from itinerary

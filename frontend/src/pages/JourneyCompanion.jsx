@@ -742,6 +742,7 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
       }
 
       if (savedAny) {
+        draftDirtyRef.current = false;
         setSaveSuccess(true);
         setTimeout(() => setSaveSuccess(false), 3000);
       }
@@ -940,6 +941,7 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
   };
 
   const handleResumeTrip = async (trip) => {
+    draftDirtyRef.current = false;
     setFormData({
       source: trip.source,
       destination: trip.destination,
@@ -1036,9 +1038,13 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
     });
   };
 
-  // Always sync active itinerary from MongoDB Atlas so edits from Itinerary Planner reflect here
+  // Track whether user has unsaved draft edits so background DB sync never overwrites them
+  const draftDirtyRef = useRef(false);
+
+  // Sync active itinerary from MongoDB Atlas ONCE on mount and on explicit 'twin-updated' events
+  // (NEVER re-fetch on formData edits, otherwise changing duration/destination resets user selections!)
   useEffect(() => {
-    const loadActiveFromDb = async () => {
+    const loadActiveFromDb = async ({ force = false } = {}) => {
       const savedTripId = localStorage.getItem('gd_tripId');
       if (!savedTripId) return;
 
@@ -1047,26 +1053,29 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
         if (res.success && res.data) {
           const data = res.data;
           setTripId(data.tripId);
-          setFormData((prev) => {
-            const merged = {
-              ...prev,
-              source: data.source ?? prev.source,
-              destination: data.destination ?? prev.destination,
-              tripType: data.tripType ?? prev.tripType,
-              foodPreference: data.foodPreference ?? prev.foodPreference,
-              budget: data.budget ?? prev.budget,
-              vehicleType: data.vehicleType ?? prev.vehicleType,
-              tripDate: data.tripDate ?? prev.tripDate,
-              startTime: data.startTime ?? prev.startTime,
-              durationDays: data.durationDays ?? prev.durationDays,
-              tripStyle: data.tripStyle ?? prev.tripStyle,
-              tripMode: data.tripMode ?? prev.tripMode
-            };
-            localStorage.setItem('gd_form', JSON.stringify(merged));
-            return merged;
-          });
-          if (data.source) setSourceInput(data.source);
-          if (data.destination) setDestInput(data.destination);
+          // Protect unsaved user draft edits from being overwritten by stale/saved DB values
+          if (force || !draftDirtyRef.current) {
+            setFormData((prev) => {
+              const merged = {
+                ...prev,
+                source: data.source ?? prev.source,
+                destination: data.destination ?? prev.destination,
+                tripType: data.tripType ?? prev.tripType,
+                foodPreference: data.foodPreference ?? prev.foodPreference,
+                budget: data.budget ?? prev.budget,
+                vehicleType: data.vehicleType ?? prev.vehicleType,
+                tripDate: data.tripDate ?? prev.tripDate,
+                startTime: data.startTime ?? prev.startTime,
+                durationDays: data.durationDays ?? prev.durationDays,
+                tripStyle: data.tripStyle ?? prev.tripStyle,
+                tripMode: data.tripMode ?? prev.tripMode
+              };
+              localStorage.setItem('gd_form', JSON.stringify(merged));
+              return merged;
+            });
+            if (data.source) setSourceInput(data.source);
+            if (data.destination) setDestInput(data.destination);
+          }
           if (data.timeline) {
             setTimeline(data.timeline);
             localStorage.setItem('gd_timeline', JSON.stringify(data.timeline));
@@ -1091,18 +1100,21 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
       }
     };
 
-    const timer = setTimeout(loadActiveFromDb, 0);
-    window.addEventListener('twin-updated', loadActiveFromDb);
+    const onExternalUpdate = () => loadActiveFromDb({ force: true });
+    const timer = setTimeout(() => loadActiveFromDb({ force: false }), 0);
+    window.addEventListener('twin-updated', onExternalUpdate);
     return () => {
       clearTimeout(timer);
-      window.removeEventListener('twin-updated', loadActiveFromDb);
+      window.removeEventListener('twin-updated', onExternalUpdate);
     };
-  }, [formData.destination, formData.durationDays, formData.source, formData.startTime]);
+  }, []);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
+    draftDirtyRef.current = true;
     setFormData((prev) => {
       const updated = { ...prev, [name]: value };
+      localStorage.setItem('gd_form', JSON.stringify(updated));
       if (name === 'vehicleType') {
         if (value === 'EV') {
           updated.mileageOrRange = 340;
@@ -1384,7 +1396,8 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
 
   // Remove by place name
   const handleRemovePlace = async (placeName) => {
-    const idx = timeline.findIndex(event => (event.place || '').toLowerCase() === (placeName || '').toLowerCase());
+    const target = (placeName || '').trim().toLowerCase();
+    const idx = timeline.findIndex(event => (event.place || '').trim().toLowerCase() === target);
     if (idx !== -1) {
       await handleRemoveStop(idx, timeline[idx]?.id);
     }
@@ -1573,11 +1586,48 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
 
     let insertIdx = targetIndex;
     if (insertIdx === null || insertIdx === undefined) {
-      const returnIdx = timeline.findIndex(e => e.isReturnArrival || e.purpose === 'Return Arrival');
-      if (returnIdx > 0) {
-        insertIdx = returnIdx;
+      const targetDay = selectedTimelineDay || 1;
+      const overnightIdx = timeline.findIndex(e => e.isOvernight || e.purpose === 'Overnight Stay');
+      const stopOpen = specs.open || specs.openTime;
+      const stopClose = specs.close || specs.closeTime;
+      const hasHours = stopOpen && stopOpen !== '24 hours' && stopClose;
+
+      let canFitDay1 = targetDay === 1 && overnightIdx > 0;
+      if (canFitDay1 && hasHours) {
+        const preOvernightStop = timeline[overnightIdx - 1];
+        const preEndStr = preOvernightStop?.endTime || preOvernightStop?.time || '08:30 PM';
+        const preEndMins = (() => {
+          const m = String(preEndStr).match(/^(\d+):(\d+)\s*(AM|PM)$/i);
+          if (!m) return 1200;
+          let h = parseInt(m[1], 10);
+          const min = parseInt(m[2], 10);
+          if (m[3].toUpperCase() === 'PM' && h < 12) h += 12;
+          if (m[3].toUpperCase() === 'AM' && h === 12) h = 0;
+          return h * 60 + min;
+        })();
+        const closeM = (() => {
+          const m = String(stopClose).match(/^(\d+):(\d+)\s*(AM|PM)$/i);
+          if (!m) return 1080;
+          let h = parseInt(m[1], 10);
+          const min = parseInt(m[2], 10);
+          if (m[3].toUpperCase() === 'PM' && h < 12) h += 12;
+          if (m[3].toUpperCase() === 'AM' && h === 12) h = 0;
+          return h * 60 + min;
+        })();
+        // If already past closing or past midnight after Day 1 arrival, auto-place on Day 2!
+        if (preEndMins >= closeM || preEndMins + duration > closeM || preEndMins < 360) {
+          canFitDay1 = false;
+        }
+      }
+
+      if (canFitDay1) {
+        insertIdx = overnightIdx;
       } else {
-        insertIdx = Math.max(1, timeline.length);
+        // Place on Day 2 before return-leg rest/charging stops or final Return Arrival
+        const returnLegIdx = timeline.findIndex(
+          e => (e.place || '').includes('(Return)') || (e.place || '').includes('(Return Leg)') || e.isReturnArrival || e.purpose === 'Return Arrival'
+        );
+        insertIdx = returnLegIdx > 0 ? returnLegIdx : Math.max(1, timeline.length);
       }
     }
 
@@ -1654,7 +1704,8 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
 
   const isPlaceInTimeline = (placeName) => {
     if (!placeName) return false;
-    return timeline.some(event => (event.place || "").toLowerCase() === placeName.toLowerCase());
+    const target = placeName.trim().toLowerCase();
+    return timeline.some(event => (event.place || '').trim().toLowerCase() === target);
   };
 
   const checkCardFeasibility = (item) => {
@@ -2287,11 +2338,13 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
                       value={[1, 2, 3, 4, 5].includes(formData?.durationDays || 1) ? formData.durationDays : 'Custom'}
                       onChange={(e) => {
                         const val = e.target.value;
-                        if (val === 'Custom') {
-                          setFormData(prev => ({ ...prev, durationDays: customDays }));
-                        } else {
-                          setFormData(prev => ({ ...prev, durationDays: Number(val) }));
-                        }
+                        draftDirtyRef.current = true;
+                        const nextDays = val === 'Custom' ? Math.max(1, Number(customDays) || 6) : Number(val);
+                        setFormData(prev => {
+                          const updated = { ...prev, durationDays: nextDays };
+                          localStorage.setItem('gd_form', JSON.stringify(updated));
+                          return updated;
+                        });
                       }}
                       className="w-full bg-slate-950 border border-slate-800 rounded-lg py-2 px-3 text-white text-xs focus:outline-none focus:border-purple-500/80 transition-colors appearance-none cursor-pointer"
                     >
@@ -2309,9 +2362,14 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
                         max={30}
                         value={formData.durationDays}
                         onChange={(e) => {
-                          const val = Number(e.target.value);
+                          const val = Math.max(1, Math.min(30, Number(e.target.value) || 1));
+                          draftDirtyRef.current = true;
                           setCustomDays(val);
-                          setFormData(prev => ({ ...prev, durationDays: val }));
+                          setFormData(prev => {
+                            const updated = { ...prev, durationDays: val };
+                            localStorage.setItem('gd_form', JSON.stringify(updated));
+                            return updated;
+                          });
                         }}
                         className="mt-2 w-full bg-slate-950 border border-slate-800 rounded-lg py-1.5 px-3 text-white text-xs focus:outline-none focus:border-purple-500/80"
                         placeholder="Enter number of days"
@@ -2665,7 +2723,7 @@ const JourneyCompanion = ({ isFromTripPlannerRoute = false }) => {
                                 <button
                                   type="button"
                                   onClick={() => handleUpdateDuration(globalIndex, event.id, (event.duration || 60) + 15)}
-                                  disabled={(event.duration || 60) >= 300}
+                                  disabled={(event.duration || 60) >= 1440}
                                   className="text-[9px] font-bold text-slate-400 hover:text-white disabled:opacity-30 px-1 cursor-pointer"
                                   title="Add 15 mins duration"
                                 >

@@ -645,30 +645,55 @@ export function recalculateScheduleClient(timeline, tripDetails = {}) {
   let currentMinutes = timeToMinutes(startTime);
   let previousPlace = source;
 
+  const maxDurationDays = Number(tripDetails.durationDays || 0);
+
   for (let i = 0; i < timeline.length; i++) {
     const raw = timeline[i];
     const item = { ...raw };
+    const placeLower = (item.place || '').toLowerCase();
 
+    const isCheckout =
+      item.purpose === 'Hotel Checkout' ||
+      item.purpose === 'Hotel Departure' ||
+      placeLower.startsWith('check out from') ||
+      placeLower.startsWith('checkout from') ||
+      placeLower.startsWith('depart from');
     const isDeparture = i === 0 || item.purpose === 'Departure';
-    const isReturn = item.purpose === 'Return Arrival' || item.isReturnArrival || item.place.toLowerCase().includes(`arrive at ${source.toLowerCase()}`);
-    const isOvernight = item.purpose === 'Overnight Stay' || item.purpose === 'Resort Check-in' || item.isOvernight;
+    const isReturn = item.purpose === 'Return Arrival' || item.isReturnArrival || placeLower.includes(`arrive at ${source.toLowerCase()}`);
+    const isOvernight = !isCheckout && (item.purpose === 'Overnight Stay' || item.purpose === 'Resort Check-in' || item.isOvernight || placeLower.includes('overnight'));
 
-    // Day change / overnight check
+    // Day change / overnight check (strictly monotonic — never rewind checkout before overnight ends!)
+    const prevWasOvernight = i > 0 && (Boolean(result[i - 1].isOvernight) || result[i - 1].purpose === 'Overnight Stay' || result[i - 1].purpose === 'Resort Check-in');
     if (i > 0) {
       const prevStop = result[i - 1];
-      const prevWasOvernight = prevStop.isOvernight || prevStop.purpose === 'Overnight Stay';
       if (prevWasOvernight || (item.day && item.day > prevStop.day)) {
-        currentDay = (prevStop.day || 1) + 1;
-        currentMinutes = timeToMinutes("08:30 AM");
+        const candidateDay = (prevStop.day || 1) + 1;
+        currentDay = maxDurationDays > 0 ? Math.min(candidateDay, maxDurationDays) : candidateDay;
+        const nextDayMorning = timeToMinutes("08:30 AM");
+        const prevEndMins = timeToMinutes(prevStop.endTime || prevStop.time);
+        // If overnight ended after 08:30 AM (e.g. 09:00 AM or 10:46 AM), start checkout at prevEndMins, never earlier!
+        const crossedMidnightToMorning = prevStop.time && timeToMinutes(prevStop.time) >= timeToMinutes("06:00 PM") && prevEndMins < timeToMinutes("06:00 PM");
+        if (prevWasOvernight && (crossedMidnightToMorning || (prevEndMins > nextDayMorning && prevEndMins < timeToMinutes("06:00 PM")))) {
+          currentMinutes = Math.max(nextDayMorning, prevEndMins);
+        } else {
+          currentMinutes = nextDayMorning;
+        }
         previousPlace = prevStop.place;
       }
     }
     item.day = currentDay;
 
-    // Transit from previous place
+    // Transit from previous place (0m between overnight accommodation and its own checkout).
+    // Reuse authoritative backend travelTimeFromPrevious when available so frontend and backend stay minute-for-minute identical.
     let transit = 0;
-    if (i > 0) {
-      transit = getLocalTravelOffset(previousPlace, item.place, source, destination);
+    if (i > 0 && !(prevWasOvernight && isCheckout)) {
+      if (typeof raw.travelTimeFromPrevious === 'string' && raw.travelTimeFromPrevious.trim() !== '') {
+        const matchH = raw.travelTimeFromPrevious.match(/(\d+)h/);
+        const matchM = raw.travelTimeFromPrevious.match(/(\d+)m/);
+        transit = (matchH ? parseInt(matchH[1], 10) * 60 : 0) + (matchM ? parseInt(matchM[1], 10) : 0);
+      } else {
+        transit = getLocalTravelOffset(previousPlace, item.place, source, destination);
+      }
       currentMinutes += transit;
     }
 
@@ -680,8 +705,14 @@ export function recalculateScheduleClient(timeline, tripDetails = {}) {
     let duration = 60;
     if (isDeparture || isReturn) {
       duration = 0;
+    } else if (isCheckout) {
+      duration = (item.duration !== undefined && item.duration !== null && Number(item.duration) > 0 && Number(item.duration) <= 60)
+        ? Number(item.duration)
+        : 15;
     } else if (isOvernight) {
-      duration = 600;
+      duration = (item.duration !== undefined && item.duration !== null && !isNaN(Number(item.duration)) && Number(item.duration) > 0)
+        ? Number(item.duration)
+        : 600;
     } else if (item.duration !== undefined && !isNaN(Number(item.duration))) {
       duration = Number(item.duration);
     } else if (item.purpose === 'EV Charging' || item.place.toLowerCase().includes('charger')) {

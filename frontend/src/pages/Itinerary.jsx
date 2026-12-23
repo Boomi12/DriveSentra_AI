@@ -865,8 +865,8 @@ const Itinerary = () => {
 
                     {/* Controls & Badges */}
                     <div className="flex items-center gap-2">
-                      {/* Duration Adjuster */}
-                      {!isDeparture && !isReturnArrival && !isLodging && (
+                      {/* Duration Adjuster (visible on all stops including hotels, resorts & overnight stays) */}
+                      {!isDeparture && !isReturnArrival && (
                         <div className="flex items-center gap-1 bg-slate-950 px-2 py-0.5 rounded border border-slate-800 text-[10px]">
                           <span className="text-slate-500 font-bold">Visit:</span>
                           <span className="text-slate-300 font-mono font-bold">{event.duration || 60}m</span>
